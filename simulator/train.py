@@ -22,6 +22,16 @@ from .config import STATE
 
 CROWD_PER_FLOOR = 130        # stands in for the ~500-person rush-hour crush
 FLOOR_Y = {'subway': -8, 'concourse': 0, 'bus': 8}
+# bus geometry (local to each bus): the floor is a real step up from the
+# ground, and the door is an actual opening the ramp unfolds from
+BUS_FLOOR = .6
+BUS_DOOR_Z = 3.0
+BUS_DOOR_W = 1.6
+BUS_RAMP_LEN = 2.6          # ~13 degree slope from a .6 m floor
+RAMP_STOWED = 90            # hinge angle: folded up flat against the door
+RAMP_DOWN = -13.3           # hinge angle: outer lip resting on the ground
+RAMP_DEPLOY_TIME = 5        # the driver kneels the bus and unfolds the ramp
+BOARD_RADIUS = 2.6
 YELLS = ['HEY!', 'Watch it!!', 'Excuse YOU.', 'Seriously?!', 'OW — look up!']
 
 SHIRTS = [Color(.6, .25, .25, 1), Color(.25, .35, .6, 1), Color(.3, .5, .35, 1),
@@ -219,26 +229,111 @@ class TransitHubScenario(BaseScenario):
         random.shuffle(numbers)
         departs = [75, 135, 200]
         for i, (num, dep) in enumerate(zip(numbers, departs)):
-            bx = -20 + i * 20
-            root = Entity(parent=self, position=(bx, y, 8))
-            Entity(parent=root, model='cube', position=(0, 1.5, 0),
-                   scale=(4, 3, 10), color=Color(.85, .6, .15, 1))
-            for wz in range(-4, 5, 2):
-                w = Entity(parent=root, model='quad', position=(-2.02, 2.2, wz),
-                           rotation_y=90, scale=(1.6, 1), color=Color(.7, .82, .9, 1))
+            self.buses.append(self._build_bus(-20 + i * 20, y, num, dep))
+        # painted boarding bays beside each door, so the ramp has room to land
+        for bus in self.buses:
+            bay = Entity(parent=self, model='quad', rotation_x=90,
+                         position=(bus['x'] - 2 - BUS_RAMP_LEN / 2, y + .02,
+                                   bus['door'].z),
+                         scale=(BUS_RAMP_LEN + 1, BUS_DOOR_W + .6),
+                         color=Color(.25, .45, .85, .55))
+            bay.setLightOff()
+
+    def _build_bus(self, bx, y, num, dep):
+        """A hollow bus: raised floor, a real door opening on the -x side,
+        seats, and a wheelchair bay just inside the door. The floor sits
+        BUS_FLOOR above the ground — a step a wheelchair cannot climb."""
+        root = Entity(parent=self, position=(bx, y, 8))
+        paint = Color(.85, .6, .15, 1)
+        seat_c = Color(.25, .3, .55, 1)
+        h, half_w, half_l = BUS_FLOOR, 2, 5
+        top = h + 2.7
+        dz, dw = BUS_DOOR_Z, BUS_DOOR_W / 2           # door center / half width
+        dtop = h + 2.2
+
+        def box(pos, scale, color, collider='box'):
+            return Entity(parent=root, model='cube', position=pos, scale=scale,
+                          color=color, collider=collider)
+
+        box((0, h / 2, 0), (4, h, 10), Color(.22, .22, .24, 1))   # chassis = floor
+        floor = Entity(parent=root, model='quad', rotation_x=90,
+                       position=(0, h + .01, 0), scale=(3.9, 9.9),
+                       color=Color(.35, .36, .4, 1))
+        floor.setLightOff()
+        box((half_w, (h + top) / 2, 0), (.15, top - h, 10), paint)     # right wall
+        box((0, (h + top) / 2, half_l), (4, top - h, .15), paint)      # front
+        box((0, (h + top) / 2, -half_l), (4, top - h, .15), paint)     # back
+        box((0, top, 0), (4.1, .2, 10.1), Color(.9, .88, .82, 1))       # roof
+        # left wall, split around the door opening
+        rear_len = (dz - dw) + half_l
+        box((-half_w, (h + top) / 2, -half_l + rear_len / 2),
+            (.15, top - h, rear_len), paint)
+        front_len = half_l - (dz + dw)
+        box((-half_w, (h + top) / 2, half_l - front_len / 2),
+            (.15, top - h, front_len), paint)
+        box((-half_w, (dtop + top) / 2, dz), (.15, top - dtop, BUS_DOOR_W), paint)
+        # windows, wheels, rub strip
+        for wz in range(-4, 1, 2):
+            for side in (-1, 1):
+                w = Entity(parent=root, model='quad', position=(side * 2.09, h + 1.7, wz),
+                           rotation_y=-90 * side, scale=(1.6, 1),
+                           color=Color(.7, .82, .9, 1))
                 w.setLightOff()
-            door = Entity(parent=root, model='quad', position=(-2.02, 1.1, 3.5),
-                          rotation_y=90, scale=(1.2, 2.2), color=Color(.2, .25, .3, 1))
-            num_t = Text(parent=self, text=f'#{num}', position=(bx - 2.1, y + 3.4, 3.5),
-                         rotation_y=90, origin=(0, 0), scale=10,
-                         color=Color(1, 1, .5, 1))
-            num_t.setLightOff()
-            sign = Text(parent=self, text='', position=(bx, y + 4.6, 4),
-                        origin=(0, 0), scale=8, color=Color(.5, 1, .6, 1))
-            sign.setLightOff()
-            self.buses.append(dict(num=num, root=root, departs=dep, sign=sign,
-                                   door=Vec3(bx - 2.5, y, 11.5), gone=False,
-                                   ramp=None, ramp_ready=False))
+        for wx in (-1.9, 1.9):
+            for wz in (-3.4, 4.3):                    # clear of the door
+                Entity(parent=root, model='sphere', position=(wx, .35, wz),
+                       scale=(.35, .8, .8), color=Color(.06, .06, .07, 1))
+        box((0, h + .25, 0), (4.12, .18, 10.12), Color(.15, .15, .17, 1), None)
+        # interior: seat rows toward the back, wheelchair bay inside the door
+        for sx, rows in ((1.1, (-4, -2.6, -1.2, .2)), (-1.1, (-4, -2.6))):
+            for sz in rows:
+                box((sx, h + .45, sz), (1.5, .12, .7), seat_c, None)
+                box((sx, h + .85, sz - .32), (1.5, .8, .1), seat_c, None)
+        bay = Entity(parent=root, model='quad', rotation_x=90,
+                     position=(0, h + .02, dz - .2), scale=(2.6, 2.2),
+                     color=Color(.2, .4, .9, 1))
+        bay.setLightOff()
+        bay_sign = Text(parent=root, text='WHEELCHAIR\nSPACE', origin=(0, 0),
+                        position=(1.9, h + 1.5, dz - .2), rotation_y=90, scale=6,
+                        color=Color(.5, .75, 1, 1))
+        bay_sign.setLightOff()
+        box((0, h + 1.2, half_l - .3), (3.6, 2.4, .15), Color(.2, .2, .22, 1), None)
+        lamp = Entity(parent=root, model='cube', position=(0, top - .12, 0),
+                      scale=(.5, .04, 8.5), color=Color(1, .97, .85, 1))
+        lamp.setLightOff()                            # lit interior through the door
+        # two door leaves that slide apart when the driver opens up
+        leaves = []
+        for side in (-1, 1):
+            leaf = Entity(parent=root, model='cube',
+                          position=(-half_w, h + 1.1, dz + side * dw / 2),
+                          scale=(.1, 2.2, dw), color=Color(.2, .25, .3, 1),
+                          collider='box')
+            leaf.closed_z = leaf.z
+            leaf.open_z = dz + side * (dw * 1.5 - .05)
+            leaves.append(leaf)
+
+        num_t = Text(parent=root, text=f'#{num}', position=(-2.12, top - .45, dz),
+                     rotation_y=90, origin=(0, 0), scale=10,
+                     color=Color(1, 1, .5, 1))
+        num_t.setLightOff()
+        sign = Text(parent=self, text='', position=(bx, y + 4.6, 4),
+                    origin=(0, 0), scale=8, color=Color(.5, 1, .6, 1))
+        sign.setLightOff()
+
+        # the ramp: hinged at the door sill, hidden until the driver deploys it
+        hinge = Entity(parent=root, position=(-half_w - .08, h, dz))
+        plate = Entity(parent=hinge, model='cube',
+                       position=(-BUS_RAMP_LEN / 2, -.04, 0),
+                       scale=(BUS_RAMP_LEN, .08, BUS_DOOR_W - .1),
+                       color=Color(.62, .62, .66, 1), collider='box')
+        Entity(parent=hinge, model='cube', position=(-BUS_RAMP_LEN + .1, .005, 0),
+               scale=(.14, .02, BUS_DOOR_W - .1), color=Color(.95, .8, .1, 1))
+        hinge.rotation_z = RAMP_STOWED
+        hinge.enabled = False
+        return dict(num=num, root=root, x=bx, departs=dep, sign=sign,
+                    door=Vec3(bx - 2 - BUS_RAMP_LEN / 2 - .1, y, 8 + dz), gone=False,
+                    leaves=leaves, hinge=hinge, ramp=plate, ramp_state='up',
+                    hold=0.0, away=0.0)
 
     def _build_stairs_and_elevator(self):
         from ursina import Entity as E
@@ -289,6 +384,10 @@ class TransitHubScenario(BaseScenario):
                 pos.z = 10                       # keep the elevator reachable
             if floor == 'concourse' and (pos - Vec3(0, 0, -8)).length() < 4:
                 pos.x += 8                       # don't spawn inside the player
+            if floor == 'bus':
+                # buses + boarding bays fill z > 1; movers roam +-6 m, so
+                # their homes stay further back
+                pos.z = min(pos.z, -6 if i % 3 == 0 else 1)
             person = CrowdPerson(parent=self, position=pos, mover=i % 3 == 0)
             person.floor = floor
             self.crowd.append(person)
@@ -366,10 +465,19 @@ class TransitHubScenario(BaseScenario):
             if bus['gone']:
                 continue
             left = bus['departs'] - self.t
-            bus['sign'].text = (f'bus #{bus["num"]}  departs '
-                                f'{max(0, int(left)) // 60}:{max(0, int(left)) % 60:02d}')
-            if left <= 0:
+            if bus['ramp_state'] != 'up':
+                self._tick_ramp(bus, dt, left)
+                if bus['gone']:
+                    continue
+            if bus['ramp_state'] == 'up' or left > 0:
+                bus['sign'].text = (f'bus #{bus["num"]}  departs '
+                                    f'{max(0, int(left)) // 60}:'
+                                    f'{max(0, int(left)) % 60:02d}')
+            else:
+                bus['sign'].text = f'bus #{bus["num"]}  HOLDING for ramp'
+            if left <= 0 and bus['ramp_state'] == 'up':
                 bus['gone'] = True
+                self._set_doors(bus, False)
                 bus['root'].animate_x(bus['root'].x - 80, duration=4,
                                       curve=curve.in_quad)
                 self.announcer.sound(f'*bus #{bus["num"]} pulls away*', 4)
@@ -378,6 +486,64 @@ class TransitHubScenario(BaseScenario):
                                 f'Bus #{bus["num"]} left on schedule. Between the '
                                 'crowd and the route,\nyou never reached the door.',
                                 success=False)
+
+    def _tick_ramp(self, bus, dt, left):
+        """While the ramp is out the driver waits — up to a point. Rolling
+        through the door is what actually boards you."""
+        p = self.player.position
+        if bus['ramp_state'] == 'down':
+            local = p - bus['root'].world_position
+            if (abs(local.x) < 1.85 and abs(local.z) < 4.8
+                    and local.y > BUS_FLOOR - .2):
+                self._board(bus)
+                return
+        if left <= 0:
+            bus['hold'] += dt
+        far = distance_xz(p, bus['door']) > 7 or self.player_floor() != 'bus'
+        bus['away'] = bus['away'] + dt if far else 0
+        if bus['ramp_state'] == 'down' and (bus['away'] > 4 or bus['hold'] > 25):
+            self._stow_ramp(bus)
+            self.announcer.visual(f'The #{bus["num"]} driver gives up waiting '
+                                  'and stows the ramp.', 4, Color(1, .6, .5, 1))
+
+    def _set_doors(self, bus, open_):
+        for leaf in bus['leaves']:
+            leaf.animate_z(leaf.open_z if open_ else leaf.closed_z, duration=.6)
+
+    def _deploy_ramp(self, bus):
+        bus['ramp_state'] = 'deploying'
+        self._set_doors(bus, True)
+        hinge = bus['hinge']
+        hinge.rotation_z = RAMP_STOWED
+        hinge.enabled = True
+        bus['ramp'].collider = None          # no collisions mid-swing
+        hinge.animate('rotation_z', RAMP_DOWN, duration=RAMP_DEPLOY_TIME - 1,
+                      delay=1, curve=curve.in_out_sine)
+        self.announcer.visual('Driver nods. The doors open and the ramp '
+                              'unfolds — everyone behind you waits...',
+                              RAMP_DEPLOY_TIME)
+
+        def down(b=bus):
+            if b['gone'] or b['ramp_state'] != 'deploying':
+                return
+            b['ramp_state'] = 'down'
+            b['ramp'].collider = 'box'
+            b['hold'] = b['away'] = 0.0
+            self.announcer.visual('Ramp is down — roll up it and into the '
+                                  'wheelchair space', 4, Color(.6, 1, .7, 1))
+        invoke(down, delay=RAMP_DEPLOY_TIME)
+
+    def _stow_ramp(self, bus):
+        bus['ramp_state'] = 'stowing'
+        bus['ramp'].collider = None
+        bus['hinge'].animate('rotation_z', RAMP_STOWED, duration=2,
+                             curve=curve.in_out_sine)
+        self._set_doors(bus, False)
+
+        def up(b=bus):
+            b['hinge'].enabled = False
+            b['ramp_state'] = 'up'
+        invoke(up, delay=2.1)
 
     def _tick_stairs(self):
         if STATE.disability != 'wheelchair':
@@ -392,7 +558,7 @@ class TransitHubScenario(BaseScenario):
                         3, Color(1, .6, .5, 1))
 
     def _tick_prompts(self):
-        if self.dialogue.enabled:
+        if self.dialogue.enabled or self.finished:
             return
         p = self.player.position
         if distance_xz(p, self.elev_pos) < 3.2:
@@ -408,12 +574,18 @@ class TransitHubScenario(BaseScenario):
                     return
         if floor == 'bus':
             for bus in self.buses:
-                if not bus['gone'] and distance_xz(p, bus['door']) < 2.2:
-                    if STATE.disability == 'wheelchair' and not bus['ramp_ready']:
-                        self.interact_hint.text = '[E] ask the driver for the ramp'
-                    else:
-                        self.interact_hint.text = f'[E] board bus #{bus["num"]}'
-                    return
+                if bus['gone'] or distance_xz(p, bus['door']) > BOARD_RADIUS:
+                    continue
+                if STATE.disability != 'wheelchair':
+                    self.interact_hint.text = f'[E] step up into bus #{bus["num"]}'
+                elif bus['ramp_state'] == 'up':
+                    self.interact_hint.text = (f'bus #{bus["num"]}: the door is a '
+                                               'step up.  [E] ask the driver for the ramp')
+                elif bus['ramp_state'] == 'down':
+                    self.interact_hint.text = 'roll up the ramp into the bus'
+                else:
+                    self.interact_hint.text = 'waiting for the ramp...'
+                return
 
     # ------------------------------------------------------------------ input
     def input(self, key):
@@ -464,35 +636,32 @@ class TransitHubScenario(BaseScenario):
                     return
         if floor == 'bus':
             for bus in self.buses:
-                if bus['gone'] or distance_xz(p, bus['door']) > 2.2:
+                if bus['gone'] or distance_xz(p, bus['door']) > BOARD_RADIUS:
                     continue
-                if STATE.disability == 'wheelchair' and not bus['ramp_ready']:
-                    self.announcer.visual('Driver nods. Deploying the ramp — '
-                                          'everyone behind you waits...', 5)
-                    def ramp(b=bus):
-                        b['ramp'] = Entity(parent=self, model='cube',
-                                           position=(b['door'].x + .8,
-                                                     b['door'].y + .3, b['door'].z - 2),
-                                           rotation_z=15, scale=(2.2, .1, 1.2),
-                                           color=Color(.6, .6, .65, 1))
-                        b['ramp_ready'] = True
-                        self.announcer.visual('ramp is down — board now', 3,
-                                              Color(.6, 1, .7, 1))
-                    invoke(ramp, delay=5)
-                    return
-                if self.task['kind'] == 'bus' and bus['num'] == self.task['number']:
-                    self.finish('RIGHT BUS',
-                                f'Bus #{bus["num"]}, caught with the clock running'
-                                + (' and a ramp request.' if STATE.disability ==
-                                   'wheelchair' else '.'), success=True)
-                else:
-                    why = (f'you needed #{self.task["number"]}'
-                           if self.task['kind'] == 'bus'
-                           else 'your task was the TRAIN downstairs')
-                    self.finish('WRONG BUS',
-                                f'This is the #{bus["num"]} — {why}.',
-                                success=False)
+                if STATE.disability != 'wheelchair':
+                    self._board(bus)
+                elif bus['ramp_state'] == 'up':
+                    self._deploy_ramp(bus)
                 return
+
+    def _board(self, bus):
+        if self.finished:
+            return
+        self._set_doors(bus, True)
+        ramp = STATE.disability == 'wheelchair'
+        if self.task['kind'] == 'bus' and bus['num'] == self.task['number']:
+            self.finish('RIGHT BUS',
+                        f'Bus #{bus["num"]}, caught with the clock running'
+                        + (' — after a ramp request\nand a driver who waited.'
+                           if ramp else '.'), success=True)
+        else:
+            why = (f'you needed #{self.task["number"]}'
+                   if self.task['kind'] == 'bus'
+                   else 'your task was the TRAIN downstairs')
+            self.finish('WRONG BUS',
+                        f'This is the #{bus["num"]} — {why}.'
+                        + ('\nAnd now the ramp has to come out all over again.'
+                           if ramp else ''), success=False)
 
 
 # keep the old import name working for the menu registration
